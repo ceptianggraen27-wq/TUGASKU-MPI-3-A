@@ -1,0 +1,6 @@
+{
+  "name": "TugasKu",
+  "description": "Aplikasi Manajemen Jadwal Pengumpulan Tugas Mahasiswa untuk mencatat, mengatur, dan memantau deadline tugas kuliah.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
