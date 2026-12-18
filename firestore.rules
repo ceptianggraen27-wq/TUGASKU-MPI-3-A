@@ -1,0 +1,208 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitive helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Task validation blueprint (synced with firebase-blueprint.json)
+    function isValidTask(data) {
+      return data.keys().hasAll([
+          'userId',
+          'judul',
+          'mataKuliah',
+          'namaDosen',
+          'deskripsi',
+          'tanggalPemberian',
+          'tanggalPengumpulan',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'judul',
+          'mataKuliah',
+          'namaDosen',
+          'deskripsi',
+          'tanggalPemberian',
+          'tanggalPengumpulan',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string
+        && data.userId.size() >= 1
+        && data.userId.size() <= 128
+        && data.userId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.judul is string
+        && data.judul.size() >= 1
+        && data.judul.size() <= 160
+        && data.mataKuliah is string
+        && data.mataKuliah.size() >= 1
+        && data.mataKuliah.size() <= 120
+        && data.namaDosen is string
+        && data.namaDosen.size() <= 120
+        && data.deskripsi is string
+        && data.deskripsi.size() <= 2000
+        && data.tanggalPemberian is string
+        && data.tanggalPemberian.size() <= 10
+        && data.tanggalPemberian.matches('^(|\\d{4}-\\d{2}-\\d{2})$')
+        && data.tanggalPengumpulan is string
+        && data.tanggalPengumpulan.size() == 16
+        && data.tanggalPengumpulan.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}$')
+        && data.status is string
+        && data.status in ['belum_dikerjakan', 'sedang_dikerjakan', 'selesai']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // UserProfile validation blueprint (synced with firebase-blueprint.json)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'userId',
+          'nama',
+          'nim',
+          'kelas',
+          'institusi',
+          'defaultDeadlineTime',
+          'defaultSortOrder',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'nama',
+          'nim',
+          'kelas',
+          'institusi',
+          'defaultDeadlineTime',
+          'defaultSortOrder',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string
+        && data.userId.size() >= 1
+        && data.userId.size() <= 128
+        && data.userId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.nama is string
+        && data.nama.size() >= 1
+        && data.nama.size() <= 120
+        && data.nim is string
+        && data.nim.size() <= 40
+        && data.kelas is string
+        && data.kelas.size() <= 80
+        && data.institusi is string
+        && data.institusi.size() <= 120
+        && data.defaultDeadlineTime is string
+        && data.defaultDeadlineTime.size() == 5
+        && data.defaultDeadlineTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+        && data.defaultSortOrder is string
+        && data.defaultSortOrder in ['deadline_terdekat', 'deadline_terjauh', 'terbaru_dibuat']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Tasks collection: strictly isolated per authenticated owner
+    match /tasks/{taskId} {
+      allow get: if isSignedIn()
+        && isValidId(taskId)
+        && existing().userId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && resource.data.userId == request.auth.uid;
+
+      allow create: if isVerified()
+        && isValidId(taskId)
+        && isValidTask(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(taskId)
+        && isValidTask(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'judul',
+            'mataKuliah',
+            'namaDosen',
+            'deskripsi',
+            'tanggalPemberian',
+            'tanggalPengumpulan',
+            'status',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerified()
+        && isValidId(taskId)
+        && existing().userId == request.auth.uid;
+    }
+
+    // User profile & preferences: private to owner, listing forbidden
+    match /users/{userId} {
+      allow get: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId;
+
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nama',
+          'nim',
+          'kelas',
+          'institusi',
+          'defaultDeadlineTime',
+          'defaultSortOrder',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+  }
+}

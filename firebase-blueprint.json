@@ -1,0 +1,162 @@
+{
+  "entities": {
+    "Task": {
+      "title": "Task",
+      "description": "Tugas kuliah mahasiswa beserta jadwal pengumpulan dan status pengerjaan.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID pengguna pemilik tugas."
+        },
+        "judul": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Judul tugas kuliah."
+        },
+        "mataKuliah": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Nama mata kuliah."
+        },
+        "namaDosen": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Nama dosen pengampu (opsional)."
+        },
+        "deskripsi": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Deskripsi atau catatan tugas (opsional)."
+        },
+        "tanggalPemberian": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(|\\d{4}-\\d{2}-\\d{2})$",
+          "description": "Tanggal pemberian tugas format YYYY-MM-DD (opsional)."
+        },
+        "tanggalPengumpulan": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 16,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}$",
+          "description": "Tanggal dan jam batas pengumpulan format YYYY-MM-DDTHH:mm."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["belum_dikerjakan", "sedang_dikerjakan", "selesai"],
+          "description": "Status pengerjaan tugas."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server saat data dibuat."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server saat data terakhir diperbarui."
+        }
+      },
+      "required": [
+        "userId",
+        "judul",
+        "mataKuliah",
+        "namaDosen",
+        "deskripsi",
+        "tanggalPemberian",
+        "tanggalPengumpulan",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil mahasiswa dan preferensi aplikasi TugasKu.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID pengguna pemilik profil."
+        },
+        "nama": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Nama lengkap mahasiswa."
+        },
+        "nim": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Nomor Induk Mahasiswa (opsional)."
+        },
+        "kelas": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Kelas atau program studi (opsional)."
+        },
+        "institusi": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Nama kampus atau institusi (opsional)."
+        },
+        "defaultDeadlineTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+          "description": "Jam batas pengumpulan bawaan format HH:mm."
+        },
+        "defaultSortOrder": {
+          "type": "string",
+          "enum": ["deadline_terdekat", "deadline_terjauh", "terbaru_dibuat"],
+          "description": "Urutan awal daftar tugas."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server saat profil dibuat."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server saat profil terakhir diperbarui."
+        }
+      },
+      "required": [
+        "userId",
+        "nama",
+        "nim",
+        "kelas",
+        "institusi",
+        "defaultDeadlineTime",
+        "defaultSortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/tasks/{taskId}": {
+      "schema": {
+        "$ref": "#/entities/Task"
+      },
+      "description": "Koleksi tugas kuliah yang diisolasi per userId pemilik."
+    },
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Dokumen profil dan preferensi pribadi masing-masing pengguna."
+    }
+  }
+}

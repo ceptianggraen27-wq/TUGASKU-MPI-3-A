@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
 import {
+  AlertCircle,
   BookOpenCheck,
   Calendar,
   CheckCircle2,
@@ -8,8 +10,21 @@ import {
   Plus,
   Settings,
   X,
-  AlertCircle,
 } from 'lucide-react';
+import {
+  auth,
+  batchCreateTasksInFirestore,
+  batchDeleteTasksInFirestore,
+  createTaskInFirestore,
+  deleteTaskInFirestore,
+  loadOrCreateUserProfile,
+  saveUserProfileToFirestore,
+  signInWithGoogle,
+  signOutUser,
+  subscribeUserTasks,
+  updateTaskInFirestore,
+  updateTaskStatusInFirestore,
+} from './firebase';
 import {
   AppPreferences,
   PageView,
@@ -19,15 +34,7 @@ import {
   TaskStatus,
   UserProfile,
 } from './types/task';
-import {
-  loadPreferences,
-  loadTasks,
-  loadUserProfile,
-  normalizeTask,
-  savePreferences,
-  saveTasks,
-  saveUserProfile,
-} from './utils/storage';
+import { DEFAULT_PREFERENCES, DEFAULT_PROFILE, loadTasks, normalizeTask, saveTasks } from './utils/storage';
 import { generateId } from './utils/taskUtils';
 import { DashboardView } from './components/DashboardView';
 import { TaskListView } from './components/TaskListView';
@@ -36,6 +43,7 @@ import { SettingsView } from './components/SettingsView';
 import { TaskFormModal } from './components/TaskFormModal';
 import { TaskDetailModal } from './components/TaskDetailModal';
 import { ConfirmModal } from './components/ConfirmModal';
+import { LoginView } from './components/LoginView';
 
 interface ToastState {
   id: number;
@@ -56,14 +64,21 @@ const NAV_ITEMS: Array<{
 ];
 
 export default function App() {
-  const [tasks, setTasks] = useState<TaskItem[]>(() => loadTasks());
-  const [profile, setProfile] = useState<UserProfile>(() => loadUserProfile());
-  const [preferences, setPreferences] = useState<AppPreferences>(() => loadPreferences());
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [isLoadingTasks, setIsLoadingTasks] = useState(false);
+  const [profile, setProfile] = useState<UserProfile>(DEFAULT_PROFILE);
+  const [preferences, setPreferences] = useState<AppPreferences>(DEFAULT_PREFERENCES);
+  const [localLegacyTasks, setLocalLegacyTasks] = useState<TaskItem[]>(() => loadTasks());
 
   const [activePage, setActivePage] = useState<PageView>('dashboard');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<TaskStatus | 'semua'>('semua');
-  const [sortOrder, setSortOrder] = useState<SortOrder>(() => loadPreferences().defaultSortOrder);
+  const [sortOrder, setSortOrder] = useState<SortOrder>(DEFAULT_PREFERENCES.defaultSortOrder);
 
   // Modals
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -76,6 +91,64 @@ export default function App() {
   // Live current time for accurate 24h deadline checks
   const [now, setNow] = useState<Date>(() => new Date());
   const [toast, setToast] = useState<ToastState | null>(null);
+
+  // Subscribe to Firebase Auth state
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+      if (!currentUser) {
+        setTasks([]);
+        setProfile(DEFAULT_PROFILE);
+        setPreferences(DEFAULT_PREFERENCES);
+        setDetailTaskId(null);
+        setIsFormOpen(false);
+        setDeleteTarget(null);
+        setIsClearAllOpen(false);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // Load user profile & subscribe to user's Firestore tasks only when authenticated
+  const uid = user?.uid ?? null;
+  useEffect(() => {
+    if (!authReady || !uid || !user) return;
+
+    let isCancelled = false;
+    setIsLoadingTasks(true);
+
+    loadOrCreateUserProfile(user)
+      .then(({ profile: loadedProfile, preferences: loadedPrefs }) => {
+        if (isCancelled) return;
+        setProfile(loadedProfile);
+        setPreferences(loadedPrefs);
+        setSortOrder(loadedPrefs.defaultSortOrder);
+      })
+      .catch(() => {
+        if (isCancelled) return;
+        showToast('error', 'Gagal memuat profil pengguna dari server.');
+      });
+
+    const unsubscribeTasks = subscribeUserTasks(
+      uid,
+      (liveTasks) => {
+        if (isCancelled) return;
+        setTasks(liveTasks);
+        setIsLoadingTasks(false);
+      },
+      () => {
+        if (isCancelled) return;
+        setIsLoadingTasks(false);
+        showToast('error', 'Gagal memuat daftar tugas dari Firestore.');
+      }
+    );
+
+    return () => {
+      isCancelled = true;
+      unsubscribeTasks();
+    };
+  }, [authReady, uid, user]);
 
   useEffect(() => {
     const interval = window.setInterval(() => {
@@ -96,15 +169,30 @@ export default function App() {
     setToast({ id: Date.now(), type, message });
   };
 
-  const updateTasks = (updater: (prev: TaskItem[]) => TaskItem[]) => {
-    setTasks((prev) => {
-      const next = updater(prev);
-      const saved = saveTasks(next);
-      if (!saved) {
-        showToast('error', 'Gagal menyimpan perubahan ke penyimpanan peramban.');
+  const handleSignIn = async () => {
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogle();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : '';
+      if (msg.includes('popup-closed-by-user')) {
+        setAuthError('Login dibatalkan. Silakan klik Masuk dengan Google lagi untuk melanjutkan.');
+      } else {
+        setAuthError('Gagal masuk dengan Google. Pastikan popup tidak diblokir dan coba lagi.');
       }
-      return next;
-    });
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOutUser();
+      setActivePage('dashboard');
+    } catch {
+      showToast('error', 'Gagal keluar dari akun.');
+    }
   };
 
   const handleOpenAddModal = (initialDate?: string) => {
@@ -120,90 +208,81 @@ export default function App() {
     setIsFormOpen(true);
   };
 
-  const handleSaveTask = (formData: TaskFormData) => {
-    const timestamp = new Date().toISOString();
+  const handleSaveTask = async (formData: TaskFormData) => {
+    if (!uid) return;
     const combinedDeadline = `${formData.tanggalDeadline}T${formData.waktuDeadline || '23:59'}`;
+    const payload = {
+      judul: formData.judul,
+      mataKuliah: formData.mataKuliah,
+      namaDosen: formData.namaDosen,
+      deskripsi: formData.deskripsi,
+      tanggalPemberian: formData.tanggalPemberian,
+      tanggalPengumpulan: combinedDeadline,
+      status: formData.status,
+    };
 
-    if (editingTask) {
-      updateTasks((prev) =>
-        prev.map((item) =>
-          item.id === editingTask.id
-            ? {
-                ...item,
-                judul: formData.judul,
-                mataKuliah: formData.mataKuliah,
-                namaDosen: formData.namaDosen,
-                deskripsi: formData.deskripsi,
-                tanggalPemberian: formData.tanggalPemberian,
-                tanggalPengumpulan: combinedDeadline,
-                status: formData.status,
-                updatedAt: timestamp,
-              }
-            : item
-        )
-      );
-      showToast('success', 'Perubahan tugas berhasil disimpan.');
-    } else {
-      const newTask: TaskItem = {
-        id: generateId(),
-        userId: profile.id,
-        judul: formData.judul,
-        mataKuliah: formData.mataKuliah,
-        namaDosen: formData.namaDosen,
-        deskripsi: formData.deskripsi,
-        tanggalPemberian: formData.tanggalPemberian,
-        tanggalPengumpulan: combinedDeadline,
-        status: formData.status,
-        createdAt: timestamp,
-        updatedAt: timestamp,
-      };
-      updateTasks((prev) => [newTask, ...prev]);
-      showToast('success', 'Tugas baru berhasil ditambahkan.');
+    try {
+      if (editingTask) {
+        await updateTaskInFirestore(uid, editingTask.id, payload);
+        showToast('success', 'Perubahan tugas berhasil disimpan ke cloud.');
+      } else {
+        const newId = generateId();
+        await createTaskInFirestore(uid, newId, payload);
+        showToast('success', 'Tugas baru berhasil disimpan ke cloud.');
+      }
+      setIsFormOpen(false);
+      setEditingTask(null);
+      setPrefillDate(undefined);
+    } catch {
+      showToast('error', 'Gagal menyimpan tugas ke database Firebase.');
     }
-
-    setIsFormOpen(false);
-    setEditingTask(null);
-    setPrefillDate(undefined);
   };
 
-  const handleChangeStatus = (taskId: string, newStatus: TaskStatus) => {
-    const timestamp = new Date().toISOString();
-    updateTasks((prev) =>
-      prev.map((item) =>
-        item.id === taskId ? { ...item, status: newStatus, updatedAt: timestamp } : item
-      )
-    );
-    showToast('success', 'Status pengerjaan tugas diperbarui.');
+  const handleChangeStatus = async (taskId: string, newStatus: TaskStatus) => {
+    try {
+      await updateTaskStatusInFirestore(taskId, newStatus);
+      showToast('success', 'Status pengerjaan tugas diperbarui.');
+    } catch {
+      showToast('error', 'Gagal memperbarui status tugas.');
+    }
   };
 
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
     const targetId = deleteTarget.id;
-    updateTasks((prev) => prev.filter((item) => item.id !== targetId));
-    if (detailTaskId === targetId) {
-      setDetailTaskId(null);
+    try {
+      await deleteTaskInFirestore(targetId);
+      if (detailTaskId === targetId) {
+        setDetailTaskId(null);
+      }
+      setDeleteTarget(null);
+      showToast('success', 'Tugas berhasil dihapus.');
+    } catch {
+      showToast('error', 'Gagal menghapus tugas dari database.');
     }
-    setDeleteTarget(null);
-    showToast('success', 'Tugas berhasil dihapus.');
   };
 
-  const handleSaveProfile = (nextProfile: UserProfile) => {
-    setProfile(nextProfile);
-    const ok = saveUserProfile(nextProfile);
-    showToast(
-      ok ? 'success' : 'error',
-      ok ? 'Profil pengguna berhasil disimpan.' : 'Gagal menyimpan profil ke peramban.'
-    );
+  const handleSaveProfile = async (nextProfile: UserProfile) => {
+    if (!uid) return;
+    try {
+      await saveUserProfileToFirestore(uid, nextProfile, preferences);
+      setProfile(nextProfile);
+      showToast('success', 'Profil pengguna berhasil disimpan ke akun Anda.');
+    } catch {
+      showToast('error', 'Gagal menyimpan profil ke Firebase.');
+    }
   };
 
-  const handleSavePreferences = (nextPrefs: AppPreferences) => {
-    setPreferences(nextPrefs);
-    const ok = savePreferences(nextPrefs);
-    setSortOrder(nextPrefs.defaultSortOrder);
-    showToast(
-      ok ? 'success' : 'error',
-      ok ? 'Preferensi aplikasi berhasil disimpan.' : 'Gagal menyimpan preferensi ke peramban.'
-    );
+  const handleSavePreferences = async (nextPrefs: AppPreferences) => {
+    if (!uid) return;
+    try {
+      await saveUserProfileToFirestore(uid, profile, nextPrefs);
+      setPreferences(nextPrefs);
+      setSortOrder(nextPrefs.defaultSortOrder);
+      showToast('success', 'Preferensi aplikasi berhasil disimpan ke akun Anda.');
+    } catch {
+      showToast('error', 'Gagal menyimpan preferensi ke Firebase.');
+    }
   };
 
   const handleExportTasks = () => {
@@ -220,9 +299,10 @@ export default function App() {
     showToast('success', 'Data tugas berhasil diekspor.');
   };
 
-  const handleImportTasks = (imported: TaskItem[]) => {
+  const handleImportTasks = async (imported: TaskItem[]) => {
+    if (!uid) return;
     const normalized = imported
-      .map((item) => normalizeTask(item, profile.id))
+      .map((item) => normalizeTask(item, uid))
       .filter((item): item is TaskItem => item !== null);
     if (normalized.length === 0) {
       showToast('error', 'Tidak ada data tugas yang valid untuk diimpor.');
@@ -231,21 +311,54 @@ export default function App() {
     const existingIds = new Set(tasks.map((t) => t.id));
     const newItems = normalized.filter((item) => !existingIds.has(item.id));
     if (newItems.length === 0) {
-      showToast('success', 'Semua tugas di file cadangan sudah ada di daftar Anda.');
+      showToast('success', 'Semua tugas di file cadangan sudah ada di akun Anda.');
       return;
     }
-    updateTasks((prev) => {
-      const prevIds = new Set(prev.map((t) => t.id));
-      return [...prev, ...newItems.filter((item) => !prevIds.has(item.id))];
-    });
-    showToast('success', `${newItems.length} tugas baru berhasil diimpor.`);
+    try {
+      await batchCreateTasksInFirestore(uid, newItems);
+      showToast('success', `${newItems.length} tugas baru berhasil diimpor ke akun Anda.`);
+    } catch {
+      showToast('error', 'Gagal mengimpor tugas ke database Firebase.');
+    }
   };
 
-  const handleClearAllTasks = () => {
-    updateTasks(() => []);
-    setDetailTaskId(null);
-    setIsClearAllOpen(false);
-    showToast('success', 'Semua data tugas telah dihapus.');
+  const handleMigrateLocalTasks = async () => {
+    if (!uid || localLegacyTasks.length === 0) return;
+    const existingIds = new Set(tasks.map((t) => t.id));
+    const toMigrate = localLegacyTasks
+      .map((item) => normalizeTask(item, uid))
+      .filter((item): item is TaskItem => item !== null && !existingIds.has(item.id));
+
+    try {
+      if (toMigrate.length > 0) {
+        await batchCreateTasksInFirestore(uid, toMigrate);
+      }
+      saveTasks([]);
+      setLocalLegacyTasks([]);
+      showToast(
+        'success',
+        toMigrate.length > 0
+          ? `${toMigrate.length} tugas lokal berhasil dipindahkan ke akun Firebase.`
+          : 'Data lokal sudah ada di akun Firebase Anda.'
+      );
+    } catch {
+      showToast('error', 'Gagal memindahkan data lokal ke cloud.');
+    }
+  };
+
+  const handleClearAllTasks = async () => {
+    if (tasks.length === 0) {
+      setIsClearAllOpen(false);
+      return;
+    }
+    try {
+      await batchDeleteTasksInFirestore(tasks.map((t) => t.id));
+      setDetailTaskId(null);
+      setIsClearAllOpen(false);
+      showToast('success', 'Semua data tugas telah dihapus.');
+    } catch {
+      showToast('error', 'Gagal menghapus semua tugas dari database.');
+    }
   };
 
   const handleNavigateWithFilter = (page: PageView, filter?: TaskStatus | 'semua') => {
@@ -254,6 +367,31 @@ export default function App() {
     }
     setActivePage(page);
   };
+
+  // Auth loading gate
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="text-center space-y-2">
+          <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center mx-auto">
+            <BookOpenCheck className="w-5 h-5" aria-hidden="true" />
+          </div>
+          <p className="text-sm font-medium text-slate-600">Memuat TugasKu...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Require Google Sign-In when Firebase is active
+  if (!user) {
+    return (
+      <LoginView
+        isSigningIn={isSigningIn}
+        errorMessage={authError}
+        onSignIn={handleSignIn}
+      />
+    );
+  }
 
   const detailTask = detailTaskId ? tasks.find((t) => t.id === detailTaskId) || null : null;
   const activeTasksCount = tasks.filter((t) => t.status !== 'selesai').length;
@@ -317,12 +455,12 @@ export default function App() {
             className="w-full text-left px-3 py-2.5 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
           >
             <p className="text-xs font-semibold text-slate-900 truncate">
-              {profile.nama || 'Mahasiswa'}
+              {profile.nama || user.displayName || 'Mahasiswa'}
             </p>
             <p className="text-xs text-slate-500 truncate mt-0.5">
               {profile.kelas || profile.nim
                 ? [profile.kelas, profile.nim].filter(Boolean).join(' · ')
-                : 'Atur profil di Pengaturan'}
+                : user.email || 'Atur profil di Pengaturan'}
             </p>
           </button>
         </div>
@@ -352,58 +490,77 @@ export default function App() {
       {/* Main Content Area */}
       <main className="flex-1 lg:pl-64 pb-20 lg:pb-10">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
-          {activePage === 'dashboard' && (
-            <DashboardView
-              tasks={tasks}
-              profile={profile}
-              now={now}
-              onAddTask={() => handleOpenAddModal()}
-              onSelectTask={(task) => setDetailTaskId(task.id)}
-              onChangeStatus={handleChangeStatus}
-              onNavigateWithFilter={handleNavigateWithFilter}
-            />
-          )}
+          {isLoadingTasks ? (
+            <div className="space-y-4">
+              <div className="h-28 bg-white border border-slate-200 rounded-xl animate-pulse" />
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="h-24 bg-white border border-slate-200 rounded-xl animate-pulse" />
+                <div className="h-24 bg-white border border-slate-200 rounded-xl animate-pulse" />
+                <div className="h-24 bg-white border border-slate-200 rounded-xl animate-pulse" />
+                <div className="h-24 bg-white border border-slate-200 rounded-xl animate-pulse" />
+              </div>
+              <div className="h-64 bg-white border border-slate-200 rounded-xl animate-pulse" />
+            </div>
+          ) : (
+            <>
+              {activePage === 'dashboard' && (
+                <DashboardView
+                  tasks={tasks}
+                  profile={profile}
+                  now={now}
+                  onAddTask={() => handleOpenAddModal()}
+                  onSelectTask={(task) => setDetailTaskId(task.id)}
+                  onChangeStatus={handleChangeStatus}
+                  onNavigateWithFilter={handleNavigateWithFilter}
+                />
+              )}
 
-          {activePage === 'daftar_tugas' && (
-            <TaskListView
-              tasks={tasks}
-              now={now}
-              searchQuery={searchQuery}
-              onSearchChange={setSearchQuery}
-              statusFilter={statusFilter}
-              onStatusFilterChange={setStatusFilter}
-              sortOrder={sortOrder}
-              onSortOrderChange={setSortOrder}
-              onAddTask={() => handleOpenAddModal()}
-              onViewTask={(task) => setDetailTaskId(task.id)}
-              onEditTask={handleOpenEditModal}
-              onDeleteTask={(task) => setDeleteTarget(task)}
-              onChangeStatus={handleChangeStatus}
-            />
-          )}
+              {activePage === 'daftar_tugas' && (
+                <TaskListView
+                  tasks={tasks}
+                  now={now}
+                  searchQuery={searchQuery}
+                  onSearchChange={setSearchQuery}
+                  statusFilter={statusFilter}
+                  onStatusFilterChange={setStatusFilter}
+                  sortOrder={sortOrder}
+                  onSortOrderChange={setSortOrder}
+                  onAddTask={() => handleOpenAddModal()}
+                  onViewTask={(task) => setDetailTaskId(task.id)}
+                  onEditTask={handleOpenEditModal}
+                  onDeleteTask={(task) => setDeleteTarget(task)}
+                  onChangeStatus={handleChangeStatus}
+                />
+              )}
 
-          {activePage === 'kalender' && (
-            <CalendarView
-              tasks={tasks}
-              now={now}
-              onSelectTask={(task) => setDetailTaskId(task.id)}
-              onChangeStatus={handleChangeStatus}
-              onAddTaskForDate={(dateKey) => handleOpenAddModal(dateKey)}
-            />
-          )}
+              {activePage === 'kalender' && (
+                <CalendarView
+                  tasks={tasks}
+                  now={now}
+                  onSelectTask={(task) => setDetailTaskId(task.id)}
+                  onChangeStatus={handleChangeStatus}
+                  onAddTaskForDate={(dateKey) => handleOpenAddModal(dateKey)}
+                />
+              )}
 
-          {activePage === 'pengaturan' && (
-            <SettingsView
-              profile={profile}
-              preferences={preferences}
-              tasksCount={tasks.length}
-              onSaveProfile={handleSaveProfile}
-              onSavePreferences={handleSavePreferences}
-              onExportTasks={handleExportTasks}
-              onImportTasks={handleImportTasks}
-              onRequestClearAll={() => setIsClearAllOpen(true)}
-              onShowToast={showToast}
-            />
+              {activePage === 'pengaturan' && (
+                <SettingsView
+                  profile={profile}
+                  userEmail={user.email}
+                  preferences={preferences}
+                  tasksCount={tasks.length}
+                  localTasksCount={localLegacyTasks.length}
+                  onSaveProfile={handleSaveProfile}
+                  onSavePreferences={handleSavePreferences}
+                  onExportTasks={handleExportTasks}
+                  onImportTasks={handleImportTasks}
+                  onMigrateLocalTasks={handleMigrateLocalTasks}
+                  onRequestClearAll={() => setIsClearAllOpen(true)}
+                  onSignOut={handleSignOut}
+                  onShowToast={showToast}
+                />
+              )}
+            </>
           )}
         </div>
       </main>
@@ -460,7 +617,7 @@ export default function App() {
         title="Hapus Tugas?"
         message={
           deleteTarget
-            ? `Tugas "${deleteTarget.judul}" (${deleteTarget.mataKuliah}) akan dihapus secara permanen.`
+            ? `Tugas "${deleteTarget.judul}" (${deleteTarget.mataKuliah}) akan dihapus secara permanen dari akun Anda.`
             : ''
         }
         confirmLabel="Ya, Hapus"
@@ -471,7 +628,7 @@ export default function App() {
       <ConfirmModal
         isOpen={isClearAllOpen}
         title="Hapus Semua Tugas?"
-        message={`Seluruh ${tasks.length} tugas yang tersimpan di peramban ini akan dihapus permanen dan tidak dapat dikembalikan.`}
+        message={`Seluruh ${tasks.length} tugas yang tersimpan di akun Anda akan dihapus permanen dan tidak dapat dikembalikan.`}
         confirmLabel="Hapus Semua"
         onConfirm={handleClearAllTasks}
         onCancel={() => setIsClearAllOpen(false)}

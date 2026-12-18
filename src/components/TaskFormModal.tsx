@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
+import { BLUEPRINT_LIMITS } from '../firebase';
 import { TaskFormData, TaskItem, TaskStatus } from '../types/task';
 import { formatTimeFromDeadline, getDateKeyFromDeadline } from '../utils/taskUtils';
 
@@ -74,10 +75,24 @@ export function TaskFormModal({
 
     if (!judul.trim()) {
       validationErrors.push('Judul tugas wajib diisi.');
+    } else if (judul.trim().length > BLUEPRINT_LIMITS.JUDUL_MAX) {
+      validationErrors.push(`Judul tugas maksimal ${BLUEPRINT_LIMITS.JUDUL_MAX} karakter.`);
     }
+
     if (!mataKuliah.trim()) {
       validationErrors.push('Mata kuliah wajib diisi.');
+    } else if (mataKuliah.trim().length > BLUEPRINT_LIMITS.MATA_KULIAH_MAX) {
+      validationErrors.push(`Mata kuliah maksimal ${BLUEPRINT_LIMITS.MATA_KULIAH_MAX} karakter.`);
     }
+
+    if (namaDosen.trim().length > BLUEPRINT_LIMITS.NAMA_DOSEN_MAX) {
+      validationErrors.push(`Nama dosen maksimal ${BLUEPRINT_LIMITS.NAMA_DOSEN_MAX} karakter.`);
+    }
+
+    if (deskripsi.trim().length > BLUEPRINT_LIMITS.DESKRIPSI_MAX) {
+      validationErrors.push(`Deskripsi maksimal ${BLUEPRINT_LIMITS.DESKRIPSI_MAX} karakter.`);
+    }
+
     if (!tanggalDeadline) {
       validationErrors.push('Tanggal pengumpulan (deadline) wajib diisi.');
     }
@@ -157,6 +172,7 @@ export function TaskFormModal({
               id="input-judul"
               type="text"
               required
+              maxLength={BLUEPRINT_LIMITS.JUDUL_MAX}
               value={judul}
               onChange={(e) => setJudul(e.target.value)}
               placeholder="Contoh: Makalah Manajemen Kurikulum"
@@ -173,6 +189,7 @@ export function TaskFormModal({
               id="input-matkul"
               type="text"
               required
+              maxLength={BLUEPRINT_LIMITS.MATA_KULIAH_MAX}
               value={mataKuliah}
               onChange={(e) => setMataKuliah(e.target.value)}
               placeholder="Contoh: Manajemen Pendidikan Islam"
@@ -188,6 +205,7 @@ export function TaskFormModal({
             <input
               id="input-dosen"
               type="text"
+              maxLength={BLUEPRINT_LIMITS.NAMA_DOSEN_MAX}
               value={namaDosen}
               onChange={(e) => setNamaDosen(e.target.value)}
               placeholder="Contoh: Dr. Ahmad Fauzi, M.Pd."
@@ -203,6 +221,7 @@ export function TaskFormModal({
             <textarea
               id="input-deskripsi"
               rows={3}
+              maxLength={BLUEPRINT_LIMITS.DESKRIPSI_MAX}
               value={deskripsi}
               onChange={(e) => setDeskripsi(e.target.value)}
               placeholder="Catat ketentuan format, jumlah halaman, tautan pengumpulan, atau catatan penting lainnya..."
